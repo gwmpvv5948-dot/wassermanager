@@ -282,6 +282,7 @@ class WaterManagerPanel extends HTMLElement {
     if (this.historyEntity !== entity) this.history = [];
     this.historyEntity = entity;
     this.error = "";
+    this.statisticsError = "";
     try {
       if (this.config?.demo) {
         const liters = [172, 124, 209, 148, 106, 230, 154, 191, 108, 122, 221, 163, 137, 184];
@@ -304,6 +305,23 @@ class WaterManagerPanel extends HTMLElement {
           filter_entity_id: entity, end_time: now.toISOString(),
           minimal_response: "", no_attributes: "", significant_changes_only: "0",
         });
+        try {
+          const statistics = await this.homeAssistant.callWS({
+            type: "recorder/statistics_during_period",
+            start_time: start.toISOString(),
+            end_time: now.toISOString(),
+            statistic_ids: [entity],
+            period: "day",
+            types: ["change"],
+          });
+          this.statisticsDaily = new Map();
+          for (const point of statistics[entity] || []) {
+            const value = this.toCubicMeters(point.change, this.homeAssistant.states[entity]?.attributes.unit_of_measurement || "m³");
+            if (value !== null) this.statisticsDaily.set(this.calendar.dayOf(point.start), value);
+          }
+        } catch {
+          this.statisticsError = "Die Langzeitstatistik konnte nicht geladen werden.";
+        }
         const result = await this.homeAssistant.callApi("GET", `history/period/${start.toISOString()}?${query}`);
         const unit = this.homeAssistant.states[entity]?.attributes.unit_of_measurement || this.config?.unit || "m³";
         this.history = (result[0] || []).map(point => ({ ...point, state: this.toCubicMeters(point.state, unit) }));
@@ -428,7 +446,7 @@ class WaterManagerPanel extends HTMLElement {
       ...day,
       value: day.day === this.calendar.today
         ? calculatedToday ?? publishedDaily?.days[index]?.value ?? null
-        : publishedDaily?.days[index]?.value ?? day.value,
+        : this.statisticsDaily?.get(day.day) ?? publishedDaily?.days[index]?.value ?? day.value,
     }));
     this.renderIntraday(history, latest);
     const icon = this.element("brand");
@@ -481,6 +499,7 @@ class WaterManagerPanel extends HTMLElement {
         }).format(timestamp)}.`
         : "Anzeige mit dem letzten gültigen Zählerstand."),
       this.error,
+      this.statisticsError,
       current === null && this.homeAssistant && "Für diesen Sensor liegt kein gültiger Zählerstand vor.",
       current !== null && this.baseline > current && "Der Ablesewert vom 1. Januar liegt über dem letzten gültigen Zählerstand.",
     ];
